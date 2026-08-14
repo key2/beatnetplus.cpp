@@ -30,11 +30,23 @@ add_library(beatnetplus_core
     src/particle_filter.cpp
     src/stream.cpp
 )
-target_include_directories(beatnetplus_core PUBLIC src third_party)
+target_include_directories(beatnetplus_core PUBLIC third_party)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # src must be a quote-only include dir: with -I, src/features.h would
+    # shadow glibc's <features.h>, which every libc header includes on Linux
+    target_compile_options(beatnetplus_core PUBLIC "SHELL:-iquote ${CMAKE_CURRENT_SOURCE_DIR}/src")
+else()
+    target_include_directories(beatnetplus_core PUBLIC src)
+endif()
 target_link_libraries(beatnetplus_core PUBLIC ggml)
 
 if(APPLE)
     target_link_libraries(beatnetplus_core PUBLIC "-framework AudioToolbox" "-framework CoreFoundation")
+endif()
+
+if(WIN32)
+    # MinGW hides M_PI under -std=c++17 (strict ANSI) unless this is defined
+    target_compile_definitions(beatnetplus_core PRIVATE _USE_MATH_DEFINES)
 endif()
 
 add_executable(beatnetplus-cli src/main.cpp)

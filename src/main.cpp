@@ -13,13 +13,18 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 static void usage(const char * prog) {
     fprintf(stderr,
             "usage: %s --weights model.gguf [options] audio.{mp3,wav,npy}\n"
             "\n"
             "options:\n"
             "  --weights PATH   model gguf (from scripts/convert_pt_to_gguf.py)\n"
-            "  --device DEV     gpu (default; Metal on macOS, CPU fallback) or cpu\n"
+            "  --device DEV     gpu (default; Metal/Vulkan/CUDA, CPU fallback) or cpu\n"
             "  --json           emit a JSON document instead of text lines\n"
             "  -o PATH          write the output to PATH instead of stdout\n"
             "  --stream         incremental (chunked) processing; beats print as\n"
@@ -140,6 +145,9 @@ static int64_t run_stream(beatnet_stream & bs, const std::string & audio_path,
 
     if (audio_path == "-") {
         // raw f32le mono PCM at the model sample rate from stdin
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);  // no CRLF mangling of raw floats
+#endif
         std::vector<float> buf(CHUNK);
         size_t n;
         while ((n = fread(buf.data(), sizeof(float), CHUNK, stdin)) > 0) {

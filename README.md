@@ -28,7 +28,7 @@ against the Python reference.
 - [JSON output](#json-output)
 - [Using it as a library](#using-it-as-a-library)
 - [The weights: where they come from and how they were converted](#the-weights-where-they-come-from-and-how-they-were-converted)
-- [GPU (Metal) support](#gpu-metal-support)
+- [GPU (Metal / Vulkan) support](#gpu-metal--vulkan-support)
 - [Validation and parity tests](#validation-and-parity-tests)
 - [Performance](#performance)
 - [Streaming / live input](#streaming--live-input)
@@ -78,6 +78,43 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ```
 
+GPU backends are ggml's: add `-DGGML_METAL=ON` on macOS, `-DGGML_VULKAN=ON`
+or `-DGGML_CUDA=ON` on Linux/Windows — the code selects whatever GPU device
+ggml exposes at runtime and falls back to CPU. mp3/wav/npy decoding is built
+in; other containers (m4a/aac/…) use CoreAudio on macOS and fall back to the
+`ffmpeg` CLI on Linux/Windows (runtime dependency only).
+
+Note for the curious: `src` is a *quote-only* include directory
+(`-iquote`) — with a plain `-I`, `src/features.h` would shadow glibc's
+`<features.h>` on Linux and break every libc header.
+
+### Cross-compiling for Windows (from Linux)
+
+Same recipe as [edmformer.cpp](../edmformer.cpp): MinGW-w64 (POSIX threads),
+Vulkan backend, fully static exe (only system DLLs + `vulkan-1.dll`). With
+the one-time `win-deps/` setup from that README (Vulkan-Headers checkout,
+`libvulkan-1.a` import lib, `spirv-include/`):
+
+```bash
+cmake -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake \
+    -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON \
+    -DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON \
+    -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
+    -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_CXX_FLAGS="-isystem $PWD/../win-deps/spirv-include" \
+    -DVulkan_INCLUDE_DIR=$PWD/../win-deps/Vulkan-Headers/include \
+    -DVulkan_LIBRARY=$PWD/../win-deps/libvulkan-1.a \
+    -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc \
+    -DSPIRV-Headers_DIR=/usr/share/cmake/SPIRV-Headers
+cmake --build build-win -j$(nproc)
+```
+
+Verified under WINE on an RTX 5090 (winevulkan needs the
+`patches/ggml-vulkan-winevulkan-queue-lookup.patch` from edmformer.cpp
+applied to the ggml checkout): GPU run matches the documented parity
+numbers, `--stream -` stdin input works (`_setmode(_O_BINARY)` guards the
+raw f32 pipe), and `--device cpu` reproduces the Linux beat list exactly.
+
 Produces:
 
 | Binary | Purpose |
@@ -92,7 +129,7 @@ Produces:
 beatnetplus-cli --weights model.gguf [options] audio.{mp3,wav,npy}
 
   --weights PATH   model gguf (see conversion section below)
-  --device DEV     gpu (default; Metal on macOS, CPU fallback) or cpu
+  --device DEV     gpu (default; Metal/Vulkan/CUDA, CPU fallback) or cpu
   --json           emit a JSON document instead of text lines
   -o PATH          write the output to PATH instead of stdout
   --stream         incremental (chunked) processing; beats print as they are
@@ -105,9 +142,10 @@ beatnetplus-cli --weights model.gguf [options] audio.{mp3,wav,npy}
 ```
 
 Input formats: `.mp3`, `.wav` (any sample rate / channel count; resampled
-internally), `.npy` (fp32 mono, assumed already at 22050 Hz), and on macOS
-anything CoreAudio can decode (m4a/aac/…). Text output is one line per beat:
-`<time_seconds> <type>` with type `1` = downbeat, `2` = beat.
+internally), `.npy` (fp32 mono, assumed already at 22050 Hz), and anything
+else via CoreAudio on macOS or the `ffmpeg` CLI on Linux/Windows (m4a/aac/…).
+Text output is one line per beat: `<time_seconds> <type>` with type
+`1` = downbeat, `2` = beat.
 
 ## JSON output
 
@@ -278,12 +316,13 @@ The same command converts `generic_main_weights.pt` or
 `af_non_percussive_weights.pt` — all three share the architecture, so the
 resulting GGUFs are drop-in interchangeable via `--weights`.
 
-## GPU (Metal) support
+## GPU (Metal / Vulkan) support
 
 `--device gpu` is the default. Every time-batchable NN stage — the conv
 front-end (as explicit f32 `ggml_im2col` + matmul), `linear0`, the four
 LSTM input projections `W_ih·x` over all T frames, and the output head +
-softmax — runs as ggml graphs on the Metal backend. Only the irreducible
+softmax — runs as ggml graphs on whatever GPU backend ggml was built with
+(Metal on macOS, Vulkan/CUDA on Linux and Windows). Only the irreducible
 sequential LSTM cell update (`W_hh·h` + gate nonlinearities) runs on the
 CPU. Ops a backend doesn't support fall back transparently via
 `ggml_backend_sched`. `BEATNETPLUS_CPU=1` forces the graph path onto the
@@ -292,7 +331,7 @@ CPU backend; `--device cpu` selects the hand-written scalar path.
 Honest caveat: at 767k parameters the network is far too small for the GPU
 to pay off — measured end-to-end times are within a few percent of the CPU
 path. The GPU path exists correctness-verified for scaling to bigger
-models. GPU matmul accumulation order differs from the CPU, so Metal
+models. GPU matmul accumulation order differs from the CPU, so GPU
 activations match Python to ~1e-3 (amplified through the recurrence)
 instead of ~1e-6; decoded beat lists are equivalent (same counts, same
 tempo, F ≥ 0.99).

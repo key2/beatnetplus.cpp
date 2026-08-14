@@ -13,6 +13,7 @@
 #include "particle_filter.h"
 #include "stream.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>

@@ -1,5 +1,7 @@
 build/
+build-win/
 fixtures/
+*.log
 .DS_Store
 *.o
 *.a
