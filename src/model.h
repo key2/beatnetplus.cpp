@@ -25,6 +25,22 @@ struct lstm_layer {
     std::vector<float> b_hh;  // (600,)
 };
 
+// persistent LSTM hidden/cell state for chunked streaming inference
+// (equivalent to the Python model's self.hidden / self.cell in stream mode)
+struct beatnet_lstm_state {
+    std::vector<float> h;  // (num_layers * num_cells)
+    std::vector<float> c;  // (num_layers * num_cells)
+
+    void init(int num_layers, int num_cells) {
+        h.assign((size_t) num_layers * num_cells, 0.f);
+        c.assign((size_t) num_layers * num_cells, 0.f);
+    }
+    void reset() {
+        std::fill(h.begin(), h.end(), 0.f);
+        std::fill(c.begin(), c.end(), 0.f);
+    }
+};
+
 struct beatnet_model {
     // hyperparameters (from GGUF metadata)
     int32_t dim_in      = 288;
@@ -76,4 +92,11 @@ struct beatnet_model {
     std::vector<float> infer(const float * feats, int64_t T) const;
     std::vector<float> infer_cpu(const float * feats, int64_t T) const;
     std::vector<float> infer_graph(const float * feats, int64_t T) const;
+
+    // stateful variant for chunked streaming: the LSTM hidden/cell state is
+    // preserved in `state` across calls, so feeding chunks produces output
+    // bit-identical to one infer_cpu() call on the concatenated features.
+    // Initialize/clear the state with state.init(num_layers, num_cells).
+    std::vector<float> infer_stream(const float * feats, int64_t T,
+                                    beatnet_lstm_state & state) const;
 };

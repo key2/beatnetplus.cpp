@@ -337,23 +337,61 @@ resample → features → NN → particle filter): **~6.5 s ≈ 26x realtime**.
 Roughly half of that is mp3 decode + sinc resampling; features + NN +
 decoder are ~3.2 s. The Python reference takes ~22 s for the same file.
 
-## Streaming / real-time notes
+## Streaming / live input
 
-Feeding an incoming stream chunk-by-chunk is architecturally supported by
-the decoder today, and needs two small extensions elsewhere:
+The library processes incoming audio chunk by chunk — from a microphone, a
+network source, or a file — via three stateful pieces plus a convenience
+wrapper (`stream.h`):
 
-- `particle_filter_cascade::process()` is already stateful/causal — call it
-  with any number of frames at a time, results are identical to batch mode.
-- The NN currently resets its LSTM state per call; streaming needs the
-  `h/c` state (4×150 each) lifted into a caller-held struct.
-- Features are computed on centered frames: emitting frame `t` requires
-  882 samples (40 ms) of future audio — an inherent lookahead of the
-  BeatNet+ design — plus one previous log-spectrum frame for the spectral
-  difference. A small ring-buffer wrapper covers both.
+- `feature_stream` — ring-buffer feature extractor. Frames are centered, so
+  emitting frame `t` needs 882 samples (40 ms) of lookahead — an inherent
+  property of the BeatNet+ design; `push()` emits every frame whose future
+  context has arrived, `flush()` emits the zero-padded tail at end-of-stream.
+- `beatnet_lstm_state` + `beatnet_model::infer_stream()` — the LSTM
+  hidden/cell state (4×150 each) is held by the caller and preserved
+  between chunks.
+- `particle_filter_cascade::process()` — already causal/stateful.
+- `beatnet_stream` — combines all three: samples in, beats out.
 
-Per-frame cost is a single 1764-point FFT + ~1.4 MFLOP of LSTM, i.e.
-microseconds per 20 ms hop; real-time operation is trivially feasible on
-any CPU.
+```cpp
+#include "stream.h"
+
+beatnet_stream bs(model);                  // model must outlive the stream
+while (have_audio) {
+    // any chunk size, 22050 Hz mono
+    for (const beat_event & e : bs.push(chunk, n)) {
+        printf("%.3f %s\n", e.time, e.type == 1 ? "DOWNBEAT" : "beat");
+    }
+}
+bs.flush();                                // end-of-stream tail
+```
+
+**Guarantee (tested):** for a finite input, chunked `push()` + `flush()`
+produces beat lists **bit-identical to the batch pipeline**, for any chunk
+sizes — the batch `compute_features` is itself implemented on top of
+`feature_stream`, and `infer_cpu` on top of `infer_stream`.
+
+The CLI exposes this as `--stream`. With `-` it reads raw f32le mono
+22050 Hz PCM from stdin and prints beats as they are detected:
+
+```bash
+# live microphone (macOS/Linux, via sox)
+sox -d -t raw -e float -b 32 -c 1 -r 22050 - 2>/dev/null | \
+    ./build/beatnetplus-cli --weights models/generic-f32.gguf --stream -
+
+# any file/URL through ffmpeg
+ffmpeg -i song.mp3 -f f32le -ac 1 -ar 22050 - 2>/dev/null | \
+    ./build/beatnetplus-cli --weights models/generic-f32.gguf --stream -
+
+# simulate a live stream from a file (100 ms chunks)
+./build/beatnetplus-cli --weights models/generic-f32.gguf --stream song.mp3
+```
+
+Latency ≈ 40 ms feature lookahead + the particle filter's beat-confirmation
+delay (one to a few frames). Per-frame cost is one 1764-point FFT +
+~1.4 MFLOP of LSTM — microseconds per 20 ms hop, so real-time is trivial on
+any CPU (the streaming NN intentionally uses the scalar CPU path; per-chunk
+GPU graph launches would be pure overhead at this model size).
 
 ## Dependencies and licenses
 

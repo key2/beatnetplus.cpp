@@ -28,6 +28,7 @@ add_library(beatnetplus_core
     src/features.cpp
     src/model.cpp
     src/particle_filter.cpp
+    src/stream.cpp
 )
 target_include_directories(beatnetplus_core PUBLIC src third_party)
 target_link_libraries(beatnetplus_core PUBLIC ggml)

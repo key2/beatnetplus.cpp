@@ -11,6 +11,7 @@
 #include "features.h"
 #include "model.h"
 #include "particle_filter.h"
+#include "stream.h"
 
 #include <cmath>
 #include <cstdio>
@@ -116,7 +117,66 @@ int main(int argc, char ** argv) {
             check(d < tol, "NN activation parity (end-to-end)", buf);
         }
 
-        // 4. PF beat list vs Python (70 ms F-measure; RNG streams differ)
+        // 4. chunked streaming == batch, bit-exact (features, activations,
+        //    and beat list), using awkward chunk sizes that never align with
+        //    the 441-sample hop
+        {
+            const float * pcm = audio.data.data();
+            const int64_t n_pcm = (int64_t) audio.data.size();
+
+            // 4a. feature_stream vs compute_features
+            feature_stream fs(model);
+            std::vector<float> sfeats;
+            for (int64_t off = 0, chunk = 1; off < n_pcm; off += chunk) {
+                chunk = 997 + (off % 3777);              // varying, prime-ish
+                chunk = std::min(chunk, n_pcm - off);
+                fs.push(pcm + off, chunk, sfeats);
+            }
+            fs.flush(sfeats);
+            const bool sz_ok = sfeats.size() == feats.size();
+            const float df = sz_ok ? max_abs_diff(sfeats.data(), feats.data(), feats.size()) : -1.f;
+            snprintf(buf, sizeof(buf), "(max|d| = %.1e, %zu vs %zu vals)", df,
+                     sfeats.size(), feats.size());
+            check(sz_ok && df == 0.f, "stream features == batch", buf);
+
+            // 4b. chunked infer_stream vs one-shot infer_cpu
+            beatnet_lstm_state st;
+            st.init(model.num_layers, model.num_cells);
+            std::vector<float> sacts;
+            for (int64_t t = 0, chunk = 1; t < T; t += chunk) {
+                chunk = 1 + (t % 37);
+                chunk = std::min(chunk, T - t);
+                std::vector<float> part = model.infer_stream(
+                    feats.data() + (size_t) t * model.dim_in, chunk, st);
+                sacts.insert(sacts.end(), part.begin(), part.end());
+            }
+            std::vector<float> bacts = model.infer_cpu(feats.data(), T);
+            const float da = max_abs_diff(sacts.data(), bacts.data(), bacts.size());
+            snprintf(buf, sizeof(buf), "(max|d| = %.1e)", da);
+            check(da == 0.f, "stream LSTM state == batch", buf);
+
+            // 4c. end-to-end beatnet_stream vs batch pipeline
+            beatnet_stream bs(model, 50, 1);
+            for (int64_t off = 0, chunk = 1; off < n_pcm; off += chunk) {
+                chunk = 2205;                            // 100 ms chunks
+                chunk = std::min(chunk, n_pcm - off);
+                bs.push(pcm + off, chunk);
+            }
+            bs.flush();
+
+            particle_filter_cascade pf_b(50, 1);
+            const auto & bpath = pf_b.process(bacts.data(), T);
+            bool same = bs.beats().size() == bpath.size() - 1;
+            for (size_t i = 0; same && i < bs.beats().size(); i++) {
+                same = bs.beats()[i].time == bpath[i + 1].time &&
+                       bs.beats()[i].type == bpath[i + 1].type;
+            }
+            snprintf(buf, sizeof(buf), "(%zu vs %zu events)",
+                     bs.beats().size(), bpath.size() - 1);
+            check(same, "stream pipeline == batch", buf);
+        }
+
+        // 5. PF beat list vs Python (70 ms F-measure; RNG streams differ)
         {
             particle_filter_cascade pf(50, 1);
             const auto & events = pf.process(acts.data(), T);

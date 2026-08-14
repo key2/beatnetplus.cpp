@@ -157,17 +157,22 @@ std::vector<float> beatnet_model::infer(const float * feats, int64_t T) const {
 }
 
 std::vector<float> beatnet_model::infer_cpu(const float * feats, int64_t T) const {
+    beatnet_lstm_state state;
+    state.init(num_layers, num_cells);
+    return infer_stream(feats, T, state);
+}
+
+std::vector<float> beatnet_model::infer_stream(const float * feats, int64_t T,
+                                               beatnet_lstm_state & state) const {
     const int H = num_cells;          // 150
     const int D = dim_in;             // 288
     const int CONV_OUT = D - 10 + 1;  // 279
     const int POOL_OUT = CONV_OUT / 2;// 139
     const int FLAT = 2 * POOL_OUT;    // 278
 
-    std::vector<float> out((size_t) T * 2);
+    if (state.h.size() != (size_t) num_layers * H) state.init(num_layers, H);
 
-    // LSTM state, all layers
-    std::vector<std::vector<float>> h(num_layers, std::vector<float>(H, 0.f));
-    std::vector<std::vector<float>> c(num_layers, std::vector<float>(H, 0.f));
+    std::vector<float> out((size_t) T * 2);
 
     std::vector<float> conv((size_t) 2 * CONV_OUT);
     std::vector<float> flat(FLAT);
@@ -201,12 +206,13 @@ std::vector<float> beatnet_model::infer_cpu(const float * feats, int64_t T) cons
         // 4-layer LSTM; PyTorch gate order [i | f | g | o]
         for (int l = 0; l < num_layers; l++) {
             const lstm_layer & L = lstm[l];
+            float * hl = state.h.data() + (size_t) l * H;
+            float * cl = state.c.data() + (size_t) l * H;
             for (int r = 0; r < 4 * H; r++) {
                 const float * wi = L.w_ih.data() + (size_t) r * H;
                 const float * wh = L.w_hh.data() + (size_t) r * H;
                 float acc = L.b_ih[r] + L.b_hh[r];
-                const float * hp = h[l].data();
-                for (int i = 0; i < H; i++) acc += wi[i] * x[i] + wh[i] * hp[i];
+                for (int i = 0; i < H; i++) acc += wi[i] * x[i] + wh[i] * hl[i];
                 gates[r] = acc;
             }
             for (int i = 0; i < H; i++) {
@@ -214,15 +220,16 @@ std::vector<float> beatnet_model::infer_cpu(const float * feats, int64_t T) cons
                 const float fg = sigmoidf(gates[H + i]);
                 const float gg = tanhf(gates[2 * H + i]);
                 const float og = sigmoidf(gates[3 * H + i]);
-                const float cc = fg * c[l][i] + ig * gg;
-                c[l][i] = cc;
-                h[l][i] = og * tanhf(cc);
+                const float cc = fg * cl[i] + ig * gg;
+                cl[i] = cc;
+                hl[i] = og * tanhf(cc);
             }
-            x = h[l];  // input to next layer
+            memcpy(x.data(), hl, H * sizeof(float));  // input to next layer
         }
 
         // output head + softmax
-        linear(out_w.data(), out_b.data(), h[num_layers - 1].data(), logits, 3, H);
+        linear(out_w.data(), out_b.data(),
+               state.h.data() + (size_t) (num_layers - 1) * H, logits, 3, H);
         const float m = fmaxf(logits[0], fmaxf(logits[1], logits[2]));
         const float e0 = expf(logits[0] - m);
         const float e1 = expf(logits[1] - m);
