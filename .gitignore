@@ -1,0 +1,5 @@
+build/
+fixtures/
+.DS_Store
+*.o
+*.a
