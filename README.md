@@ -42,7 +42,7 @@ against the Python reference.
 Three stages; only the middle one is a neural network:
 
 ```
-mp3/wav/npy ─► audio.cpp     decode (dr_mp3 / dr_wav / CoreAudio) + Kaiser-
+mp3/wav/npy ─► audio.cpp     decode (dr_mp3 / dr_wav / CoreAudio / ffmpeg) + Kaiser-
                              windowed-sinc resample to 22050 Hz mono
             ─► features.cpp  madmom-parity LOG_SPECT features:
                              Hann window 1764 (80 ms), hop 441 (20 ms),
@@ -383,6 +383,10 @@ Single-threaded on an Apple M1 Max, 170 s EDM track end-to-end (decode →
 resample → features → NN → particle filter): **~6.5 s ≈ 26x realtime**.
 Roughly half of that is mp3 decode + sinc resampling; features + NN +
 decoder are ~3.2 s. The Python reference takes ~22 s for the same file.
+
+On Linux (Core Ultra 9 285K, Vulkan graph path on an RTX 5090) the same
+track takes **~6.9 s ≈ 25x realtime** — as the GPU-support section notes,
+the model is too small for the GPU to matter; decode + features dominate.
 
 ## Streaming / live input
 
