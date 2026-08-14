@@ -31,7 +31,7 @@ against the Python reference.
 - [GPU (Metal) support](#gpu-metal-support)
 - [Validation and parity tests](#validation-and-parity-tests)
 - [Performance](#performance)
-- [Streaming / real-time notes](#streaming--real-time-notes)
+- [Streaming / live input](#streaming--live-input)
 - [Dependencies and licenses](#dependencies-and-licenses)
 - [Citation](#citation)
 
@@ -95,6 +95,10 @@ beatnetplus-cli --weights model.gguf [options] audio.{mp3,wav,npy}
   --device DEV     gpu (default; Metal on macOS, CPU fallback) or cpu
   --json           emit a JSON document instead of text lines
   -o PATH          write the output to PATH instead of stdout
+  --stream         incremental (chunked) processing; beats print as they are
+                   detected. With audio '-', reads raw f32le mono 22050 Hz
+                   PCM from stdin; with a file, simulates a live stream in
+                   100 ms chunks (see Streaming / live input)
   --dump-feats P   save features to P (npy, T x 288)
   --dump-acts P    save NN activations to P (npy, T x 2)
   --quiet          suppress progress on stderr
@@ -130,8 +134,10 @@ beats were found.
 
 ## Using it as a library
 
-`beatnetplus_core` is a static library; link it and include the four
-headers. The whole pipeline is:
+`beatnetplus_core` is a static library; link it and include the headers of
+the stages you need (`audio.h`, `features.h`, `model.h`,
+`particle_filter.h`, and `stream.h` for chunked input). The whole batch
+pipeline is:
 
 ```cpp
 #include "audio.h"
@@ -175,7 +181,9 @@ Notes:
   it returns the accumulated beat list. Construct a fresh instance per
   audio stream.
 - `compute_features` and `infer` are stateless whole-buffer calls. For
-  chunked/streaming input see [Streaming notes](#streaming--real-time-notes).
+  chunked/live input use `beatnet_stream` (or the underlying
+  `feature_stream` + `infer_stream` primitives) — see
+  [Streaming / live input](#streaming--live-input).
 - Everything is plain fp32 on the host; no ggml types appear in the public
   API except the opaque weight tensors inside `beatnet_model`.
 
